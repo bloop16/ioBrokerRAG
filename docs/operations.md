@@ -34,6 +34,8 @@ The rebuild restarts the server when it is done. On a new installation without a
 
 The rebuild writes to `index/staging`, tests it on a spare port with `eval/run.py` and switches only if the test passes. The previous index stays in `index/previous`. To go back, swap `index/live` and `index/previous` and restart the service.
 
+When the test fails, the live index stays and `eval/run.py` prints the missed questions into the log (`journalctl -u iobroker-rag-rebuild`). The next run fetches and builds again; it only takes the vectors of the rejected build, kept in `index/rejected` until a build passes, so new chunks are not embedded twice. If the vectors themselves are the problem (e.g. a broken Ollama), delete `index/staging` and `index/rejected` before the next run. A build that was interrupted while embedding is resumed.
+
 Put private terms into `privacy.local.txt` (never committed). They block chunks during the build, and `tools/check_release.py` checks tracked files before a push.
 
 ## Sources
