@@ -4,6 +4,8 @@ Incremental by default: repositories whose remote tip equals the indexed commit 
 chunks whose text is unchanged take their vector from the live index instead of being embedded again.
 Chunks are always written from scratch, so deleted files and removed repositories simply do not reappear.
 `--full` fetches and embeds everything, e.g. after a model change.
+A finished staging build that was not switched failed its test (deploy/rebuild.sh). It is never resumed, only its
+vectors are used by the next build (#25).
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from . import chunking, privacy, sources, store
 
 ROOT = Path(__file__).resolve().parent.parent
 BATCH = 16
+REJECTED = "rejected"     # directory next to live: the last finished build that failed its test
 QUICK = ["ioBroker/ioBroker.javascript", "ioBroker/adapter-core", "ioBroker/ioBroker", "ioBroker/create-adapter",
          "ioBroker/ioBroker.example"]
 
@@ -162,8 +165,18 @@ class Previous:
         return len(self.rows)
 
 
-def embed_all(staging: Path, count: int, previous: Previous | None = None) -> dict:
-    """Resumable: the vector file grows in row order, so a restart continues at its end."""
+def known_vector(indexes: list[Previous], key: str) -> np.ndarray | None:
+    """Vector of a chunk text from the first index that has it."""
+    for index in indexes:
+        row = index.rows.get(key)
+        if row is not None:
+            return index.vectors[row]
+    return None
+
+
+def embed_all(staging: Path, count: int, *previous: Previous) -> dict:
+    """Resumable: the vector file grows in row order, so a restart continues at its end.
+    previous: indexes whose vectors are reused, the first one that has a text wins."""
     from .models import EMBED_MODEL, Embedder, OllamaEmbedder
     url = os.environ.get("IOB_RAG_OLLAMA")
     embedder = OllamaEmbedder(url) if url else Embedder()
@@ -173,8 +186,7 @@ def embed_all(staging: Path, count: int, previous: Previous | None = None) -> di
     done = path.stat().st_size // width if path.exists() else 0
     if path.exists():
         os.truncate(path, done * width)   # an interrupted write leaves a partial row
-    if previous is not None and not previous.usable(EMBED_MODEL, embedder.dim):
-        previous = None     # other model or dimension: every vector is computed again
+    usable = [p for p in previous if p.usable(EMBED_MODEL, embedder.dim)]     # not with another model or dimension
     con = sqlite3.connect(staging / "chunks.db")
     started, reused, embedded = time.time(), 0, 0
     with path.open("ab") as out:
@@ -183,11 +195,11 @@ def embed_all(staging: Path, count: int, previous: Previous | None = None) -> di
             matrix = np.empty((len(rows), embedder.dim), dtype=np.float32)
             fresh = []
             for n, (h, t) in enumerate(rows):
-                old = previous.rows.get(chunk_key(h, t)) if previous else None
+                old = known_vector(usable, chunk_key(h, t))
                 if old is None:
                     fresh.append(n)
                 else:
-                    matrix[n] = previous.vectors[old]
+                    matrix[n] = old
             if fresh:
                 matrix[fresh] = embedder.encode([f"{rows[n][0]}\n{rows[n][1]}".strip() for n in fresh])
             reused, embedded = reused + len(rows) - len(fresh), embedded + len(fresh)
@@ -217,6 +229,7 @@ def switch(index_dir: Path, staging: Path) -> None:
     if live.exists():
         live.rename(old)
     staging.rename(live)
+    shutil.rmtree(index_dir / REJECTED, ignore_errors=True)
 
 
 def staged_chunks(staging: Path) -> int:
@@ -229,6 +242,28 @@ def staged_chunks(staging: Path) -> int:
             con.close()
     except sqlite3.Error:
         return 0
+
+
+def is_finished(staging: Path) -> bool:
+    """True when every chunk was embedded: embed_all writes built_at at its very end."""
+    try:
+        con = sqlite3.connect(f"file:{staging / 'chunks.db'}?mode=ro", uri=True)
+        try:
+            return con.execute("SELECT 1 FROM meta WHERE key = 'built_at'").fetchone() is not None
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return False
+
+
+def clear_staging(staging: Path, rejected: Path) -> None:
+    """Empty staging directory for a new build. A finished build is kept as `rejected`: the live index does not have
+    the vectors of its new chunks, and embedding them again on every run could take hours on a CPU."""
+    if is_finished(staging):
+        shutil.rmtree(rejected, ignore_errors=True)
+        staging.rename(rejected)
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
 
 
 def main() -> None:
@@ -246,9 +281,13 @@ def main() -> None:
         args.only = QUICK
     config = sources.load_config(ROOT / "sources.json")
     index_dir = ROOT / "index"
-    staging, live = index_dir / "staging", index_dir / "live"
-    count = staged_chunks(staging) if args.resume else 0
-    if args.resume and not count:
+    staging, live, rejected = index_dir / "staging", index_dir / "live", index_dir / REJECTED
+    finished = is_finished(staging)
+    count = staged_chunks(staging) if args.resume and not finished else 0
+    if args.resume and finished:
+        # Resuming it would test the same index again and never fetch anything new (#25).
+        print("nothing to resume: the staging index is complete but was not switched, building a new one", flush=True)
+    elif args.resume and not count:
         # write_chunks commits once at its end: a build that failed there leaves a staging index without chunks.
         # Resuming it would "embed" nothing and test an empty index.
         print("nothing to resume: the staging index has no chunks, building it again", flush=True)
@@ -263,8 +302,7 @@ def main() -> None:
             for key in ("changed", "new", "incomplete", "removed", "unreachable"):
                 if plan[key]:
                     print(f"  {key}: {' '.join(plan[key])}", flush=True)
-        shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir(parents=True)
+        clear_staging(staging, rejected)
         count = write_chunks(config, ROOT / "data" / "repos", staging, to_sync, args.only, args.limit)
         if not args.skip_sync:
             con = sqlite3.connect(staging / "chunks.db")
@@ -273,11 +311,10 @@ def main() -> None:
             con.close()
     if args.chunks_only:
         return
-    previous = None
-    if not args.full:
-        previous = Previous(live)
-        print(f"vectors in the live index: {len(previous)}", flush=True)
-    embed_all(staging, count, previous)
+    previous = [] if args.full else [Previous(live), Previous(rejected)]
+    if previous:
+        print(f"vectors in the live index: {len(previous[0])}, in a rejected build: {len(previous[1])}", flush=True)
+    embed_all(staging, count, *previous)
     if not args.no_switch:
         switch(index_dir, staging)
         print("index switched", flush=True)
