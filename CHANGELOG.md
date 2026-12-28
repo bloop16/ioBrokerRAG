@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 - Topics: every chunk is `docs` (for users), `dev` (adapter development) or `adapter` (documentation of one adapter). `sources.json` sets them per entry (`topic`) or per path (`topic_paths`). `/query` takes an optional `topic`, the results report `topic` and `community`, `/stats` counts chunks per topic. An index built before topics keeps working; the next rebuild adds them, no `--full` needed.
 - New MCP tool `search_adapter_development`: searches only the topic `dev`, without ranking code down.
 - The MCP server instructions ask agents to share what they verified and the results miss (a pitfall, a workaround, a changed rule, a CI problem): with `propose_knowledge` where the server offers it, otherwise as a pull request to `ioBroker/ai-knowledge`.
