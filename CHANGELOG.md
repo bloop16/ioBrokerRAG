@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Release workflow: pushing a tag `v<version>` creates the GitHub release with the CHANGELOG.md section of that version (`tools/release_notes.py`). The tag must match `__version__`.
+
 ## 0.5.0
 - Topics: every chunk is `docs` (for users), `dev` (adapter development) or `adapter` (documentation of one adapter). `sources.json` sets them per entry (`topic`) or per path (`topic_paths`). `/query` takes an optional `topic`, the results report `topic` and `community`, `/stats` counts chunks per topic. An index built before topics keeps working; the next rebuild adds them, no `--full` needed.
 - New MCP tool `search_adapter_development`: searches only the topic `dev`, without ranking code down.

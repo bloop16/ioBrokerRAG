@@ -1,0 +1,30 @@
+name: Release
+# A tag v<version> publishes the GitHub release. The release notes are the CHANGELOG.md section of that version.
+# The tag must point at a commit whose __version__ equals the tag, otherwise the job stops and no release is created.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Check that the tag matches __version__
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(python -c 'import iobroker_rag; print(iobroker_rag.__version__)')"
+          if [ "$tag" != "$version" ]; then
+            echo "tag v$tag but __version__ is $version" >&2
+            exit 1
+          fi
+      - name: Release notes from CHANGELOG.md
+        run: python tools/release_notes.py "$GITHUB_REF_NAME" > release-notes.md
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "$GITHUB_REF_NAME" --title "${GITHUB_REF_NAME#v}" --notes-file release-notes.md
