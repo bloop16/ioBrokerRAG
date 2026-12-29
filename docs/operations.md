@@ -38,6 +38,14 @@ When the test fails, the live index stays and `eval/run.py` prints the missed qu
 
 Put private terms into `privacy.local.txt` (never committed). They block chunks during the build, and `tools/check_release.py` checks tracked files before a push.
 
+## Release
+
+1. Set `__version__` in `iobroker_rag/__init__.py` and turn the `## Unreleased` heading of `CHANGELOG.md` into `## <version>`.
+2. Update the production server from `main` and let a rebuild pass its test (see [Update](#update)).
+3. Tag and push: `git tag v<version> && git push origin v<version>`.
+
+The `Release` workflow creates the GitHub release with the changelog section of that version (`tools/release_notes.py`). It stops when the tag does not match `__version__` or the section is missing; fix the commit, move the tag, push again.
+
 ## Sources
 
 `sources.json` is the hand-made core list. `sources.adapters.json` is generated from the ioBroker Latest repository:
