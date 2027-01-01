@@ -1,5 +1,5 @@
 fastapi==0.168.3
 httpx
-mcp==2.3.0
+mcp==2.4.1
 numpy==2.5.5
 pytest==9.2.0
